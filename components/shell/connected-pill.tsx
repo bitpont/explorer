@@ -1,11 +1,13 @@
 "use client";
 
+import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import {
   AlertTriangle,
   ArrowLeftRight,
   ChevronDown,
   Copy,
+  ExternalLink,
   LogOut,
   RefreshCw,
   ShieldCheck,
@@ -37,6 +39,7 @@ import { useConnectWallet } from "@/lib/hooks/connect";
 import { useThirdPartyBondersMenu } from "@/lib/hooks/queries";
 import { useAddresses } from "@/lib/hooks/watchlist";
 import { useProtocolContract } from "@/lib/staking/contracts";
+import { walletFunding } from "@/lib/wallet-funding";
 
 /**
  * A ghost button, like "New poll": same height, radius and type as the
@@ -56,7 +59,7 @@ const LOW_GAS_ETH = 0.0002;
 function WalletBalances({ address }: { address: string }) {
   const token = useProtocolContract("LivepeerToken");
   const addr = address as `0x${string}`;
-  const { data: lptWei } = useReadContract({
+  const { data: lptWei, isSuccess: lptReady } = useReadContract({
     address: token,
     abi: livepeerToken,
     functionName: "balanceOf",
@@ -64,7 +67,7 @@ function WalletBalances({ address }: { address: string }) {
     chainId: L2_CHAIN.id,
     query: { enabled: Boolean(token), staleTime: 60_000 },
   });
-  const { data: eth } = useBalance({
+  const { data: eth, isSuccess: ethReady } = useBalance({
     address: addr,
     chainId: L2_CHAIN.id,
     query: { staleTime: 60_000 },
@@ -72,6 +75,16 @@ function WalletBalances({ address }: { address: string }) {
   const lpt = lptWei != null ? fromWei(lptWei as bigint) : null;
   const ethAmount = eth ? fromWei(eth.value) : null;
   const lowGas = ethAmount != null && ethAmount < LOW_GAS_ETH;
+  const funding =
+    token && lptReady && ethReady
+      ? walletFunding(
+          process.env.NEXT_PUBLIC_WALLET_FUNDING,
+          L2_CHAIN.id,
+          lpt,
+          ethAmount,
+          lowGas
+        )
+      : null;
   // One figure per token, the network under it.
   const figure = (
     unit: string,
@@ -104,6 +117,23 @@ function WalletBalances({ address }: { address: string }) {
     <div className="grid grid-cols-2 gap-3 px-2.5 pt-1 pb-2">
       {figure("LPT", lpt, "On Arbitrum")}
       {figure("ETH", ethAmount, "For gas", lowGas)}
+      {funding && (
+        <MenuPrimitive.LinkItem
+          href={funding.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          closeOnClick
+          className="col-span-2 flex items-center justify-between gap-2 rounded-md p-1 text-ui-body outline-none data-highlighted:bg-hover"
+        >
+          <span>
+            {funding.label}
+            <span className="block text-ui-caption text-muted-foreground">
+              Bitpont · new tab · fees may apply
+            </span>
+          </span>
+          <ExternalLink aria-hidden="true" className="size-4 shrink-0" />
+        </MenuPrimitive.LinkItem>
+      )}
     </div>
   );
 }
