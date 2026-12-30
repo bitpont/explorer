@@ -1,33 +1,78 @@
-import { walletFunding } from "./wallet-funding";
+import { freshBalance, LOW_GAS_WEI, walletFunding } from "./wallet-funding";
+
+const ready = {
+  lpt: 0n,
+  eth: LOW_GAS_WEI,
+  ethereumLpt: 0n,
+  ethereumUsdc: 100_000_000n,
+  ethereumEth: 10_000_000_000_000_000n,
+};
 
 describe("connected wallet funding", () => {
-  it("requires explicit opt-in and Arbitrum One", () => {
+  it("requires explicit opt-in and the connected Arbitrum One chain", () => {
     for (const setting of [undefined, "", "https://example.org"]) {
-      expect(walletFunding(setting, 42161, 0, 1, false)).toBeNull();
+      expect(walletFunding(setting, 42161, ready)).toBeNull();
     }
-    expect(walletFunding("bitpont", 1, 0, 1, false)).toBeNull();
-  });
-
-  it("does not interpret missing data as a zero balance", () => {
-    for (const amount of [null, NaN, -1, Infinity]) {
-      expect(walletFunding("bitpont", 42161, amount, 0, true)).toBeNull();
-      expect(walletFunding("bitpont", 42161, 0, amount, true)).toBeNull();
+    for (const chainId of [1, 421614, undefined]) {
+      expect(walletFunding("bitpont", chainId, ready)).toBeNull();
     }
   });
 
-  it("prioritizes the gas warning even with no LPT", () => {
-    for (const lpt of [0, 1]) {
-      expect(walletFunding("bitpont", 42161, lpt, 0, true)?.href).toBe(
-        "https://www.bitpont.com/bridge/ethereum/usdc/arbitrum/eth/#bridgeTicket"
-      );
+  it("does not interpret missing or invalid data as a zero balance", () => {
+    for (const amount of [null, -1n]) {
+      expect(
+        walletFunding("bitpont", 42161, { ...ready, lpt: amount }),
+      ).toBeNull();
+      expect(
+        walletFunding("bitpont", 42161, { ...ready, eth: amount }),
+      ).toBeNull();
     }
   });
 
-  it("offers a swap only with gas and exactly zero LPT", () => {
-    expect(walletFunding("bitpont", 42161, 0, 1, false)?.href).toBe(
-      "https://www.bitpont.com/swap/arbitrum/eth/lpt/#swap-workspace"
+  it("only offers bridge quote review for a verified zero gas balance with known positive source balances", () => {
+    const zeroGas = { ...ready, eth: 0n };
+    expect(walletFunding("bitpont", 42161, zeroGas)?.href).toBe(
+      "https://www.bitpont.com/bridge/ethereum/usdc/arbitrum/eth/#bridgeTicket",
     );
-    expect(walletFunding("bitpont", 42161, 1e-18, 1, false)).toBeNull();
-    expect(walletFunding("bitpont", 42161, 0, 0, false)).toBeNull();
+    for (const amount of [null, 0n, -1n]) {
+      expect(
+        walletFunding("bitpont", 42161, { ...zeroGas, ethereumUsdc: amount }),
+      ).toBeNull();
+      expect(
+        walletFunding("bitpont", 42161, { ...zeroGas, ethereumEth: amount }),
+      ).toBeNull();
+    }
+    expect(walletFunding("bitpont", 42161, { ...ready, eth: 1n })).toBeNull();
+  });
+
+  it("only offers swap quote review with gas and exactly zero LPT on both networks", () => {
+    expect(walletFunding("bitpont", 42161, ready)?.href).toBe(
+      "https://www.bitpont.com/swap/arbitrum/eth/lpt/#swap-workspace",
+    );
+    expect(walletFunding("bitpont", 42161, { ...ready, lpt: 1n })).toBeNull();
+    for (const amount of [null, 1n, -1n]) {
+      expect(
+        walletFunding("bitpont", 42161, { ...ready, ethereumLpt: amount }),
+      ).toBeNull();
+    }
+    expect(
+      walletFunding("bitpont", 42161, { ...ready, eth: LOW_GAS_WEI - 1n }),
+    ).toBeNull();
+  });
+
+  it("preserves exact, nonnegative balance data and hides stale, failed and placeholder reads", () => {
+    const query = {
+      data: 0n,
+      isSuccess: true,
+      isFetching: false,
+      isPlaceholderData: false,
+      isStale: false,
+    };
+    expect(freshBalance(query)).toBe(0n);
+    expect(freshBalance({ ...query, data: undefined })).toBeNull();
+    expect(freshBalance({ ...query, isSuccess: false })).toBeNull();
+    expect(freshBalance({ ...query, isFetching: true })).toBeNull();
+    expect(freshBalance({ ...query, isPlaceholderData: true })).toBeNull();
+    expect(freshBalance({ ...query, isStale: true })).toBeNull();
   });
 });

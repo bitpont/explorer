@@ -17,6 +17,7 @@ import {
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { erc20Abi } from "viem";
 import { useBalance, useDisconnect, useReadContract } from "wagmi";
 
 import { useBridge } from "@/components/bridge/context";
@@ -31,15 +32,16 @@ import {
   Skeleton,
 } from "@/components/ui/misc";
 import { livepeerToken } from "@/lib/abis/LivepeerToken";
+import { L1_LPT } from "@/lib/bridge/config";
 import { useL1Lpt } from "@/lib/bridge/withdrawals";
 import { cn } from "@/lib/cn";
-import { L2_CHAIN } from "@/lib/config";
+import { L1_CHAIN, L2_CHAIN } from "@/lib/config";
 import { formatToken, fromWei, shortAddress } from "@/lib/format";
 import { useConnectWallet } from "@/lib/hooks/connect";
 import { useThirdPartyBondersMenu } from "@/lib/hooks/queries";
 import { useAddresses } from "@/lib/hooks/watchlist";
 import { useProtocolContract } from "@/lib/staking/contracts";
-import { walletFunding } from "@/lib/wallet-funding";
+import { freshBalance, LOW_GAS_WEI, walletFunding } from "@/lib/wallet-funding";
 
 /**
  * A ghost button, like "New poll": same height, radius and type as the
@@ -56,10 +58,16 @@ const LOW_GAS_ETH = 0.0002;
  * ETH on Arbitrum for gas, which nothing works without. LPT on Ethereum is
  * named on the Bridge item, the one thing to do with it.
  */
-function WalletBalances({ address }: { address: string }) {
+function WalletBalances({
+  address,
+  chainId,
+}: {
+  address: string;
+  chainId: number | undefined;
+}) {
   const token = useProtocolContract("LivepeerToken");
   const addr = address as `0x${string}`;
-  const { data: lptWei, isSuccess: lptReady } = useReadContract({
+  const lptQuery = useReadContract({
     address: token,
     abi: livepeerToken,
     functionName: "balanceOf",
@@ -67,30 +75,63 @@ function WalletBalances({ address }: { address: string }) {
     chainId: L2_CHAIN.id,
     query: { enabled: Boolean(token), staleTime: 60_000 },
   });
-  const { data: eth, isSuccess: ethReady } = useBalance({
+  const ethQuery = useBalance({
     address: addr,
     chainId: L2_CHAIN.id,
     query: { staleTime: 60_000 },
   });
+  const lptWei = lptQuery.data;
+  const eth = ethQuery.data;
   const lpt = lptWei != null ? fromWei(lptWei as bigint) : null;
   const ethAmount = eth ? fromWei(eth.value) : null;
   const lowGas = ethAmount != null && ethAmount < LOW_GAS_ETH;
-  const funding =
-    token && lptReady && ethReady
-      ? walletFunding(
-          process.env.NEXT_PUBLIC_WALLET_FUNDING,
-          L2_CHAIN.id,
-          lpt,
-          ethAmount,
-          lowGas
-        )
-      : null;
+  const provider = process.env.NEXT_PUBLIC_WALLET_FUNDING;
+  const enabled = provider === "bitpont" && chainId === L2_CHAIN.id;
+  const currentLpt = token ? freshBalance(lptQuery) : null;
+  const currentEth = freshBalance(ethQuery)?.value ?? null;
+  // Additional source reads are opt-in and only needed for a possible route.
+  const checkBridge = enabled && currentLpt != null && currentEth === 0n;
+  const checkSwap =
+    enabled &&
+    currentLpt === 0n &&
+    currentEth != null &&
+    currentEth >= LOW_GAS_WEI;
+  const ethereumLpt = useReadContract({
+    address: L1_LPT,
+    abi: livepeerToken,
+    functionName: "balanceOf",
+    args: [addr],
+    chainId: L1_CHAIN.id,
+    query: { enabled: checkSwap, staleTime: 60_000 },
+  });
+  const ethereumUsdc = useReadContract({
+    address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    abi: erc20Abi,
+    functionName: "balanceOf",
+    args: [addr],
+    chainId: L1_CHAIN.id,
+    query: { enabled: checkBridge, staleTime: 60_000 },
+  });
+  const ethereumEth = useBalance({
+    address: addr,
+    chainId: L1_CHAIN.id,
+    query: { enabled: checkBridge, staleTime: 60_000 },
+  });
+  const funding = walletFunding(provider, chainId, {
+    lpt: currentLpt,
+    eth: currentEth,
+    ethereumLpt: checkSwap ? freshBalance(ethereumLpt) : null,
+    ethereumUsdc: checkBridge ? freshBalance(ethereumUsdc) : null,
+    ethereumEth: checkBridge
+      ? (freshBalance(ethereumEth)?.value ?? null)
+      : null,
+  });
   // One figure per token, the network under it.
   const figure = (
     unit: string,
     value: number | null,
     note: React.ReactNode,
-    warn = false
+    warn = false,
   ) => (
     <div className="flex min-w-0 flex-col gap-0.5">
       {value == null ? (
@@ -99,7 +140,7 @@ function WalletBalances({ address }: { address: string }) {
         <span
           className={cn(
             "truncate text-[18px] leading-6 font-medium tracking-[-0.01em] tabular-nums",
-            warn && "text-warm"
+            warn && "text-warm",
           )}
           title={warn ? "Low: may not cover gas on Arbitrum" : undefined}
         >
@@ -128,7 +169,9 @@ function WalletBalances({ address }: { address: string }) {
           <span>
             {funding.label}
             <span className="block text-ui-caption text-muted-foreground">
-              Bitpont · new tab · fees may apply
+              Bitpont (external, new tab) may earn fees. Check availability,
+              minimum received and total costs before approving. Fund your own
+              wallet, then refresh Explorer and recheck balances.
             </span>
           </span>
           <ExternalLink aria-hidden="true" className="size-4 shrink-0" />
@@ -167,7 +210,7 @@ function Identity({
             // Without a name, the address is its name: named size.
             name
               ? "text-[12px] text-subtle-foreground"
-              : "text-[13px] font-medium text-foreground"
+              : "text-[13px] font-medium text-foreground",
           )}
         >
           {shortAddress(address)}
@@ -189,9 +232,11 @@ function Identity({
 
 function Connected({
   address,
+  chainId,
   onSwitch,
 }: {
   address: string;
+  chainId: number | undefined;
   onSwitch: () => void;
 }) {
   const router = useRouter();
@@ -247,7 +292,11 @@ function Connected({
             avatar={avatar}
             onCopy={copy}
           />
-          <WalletBalances address={address} />
+          <WalletBalances
+            key={address + ":" + chainId}
+            address={address}
+            chainId={chainId}
+          />
           <MenuSeparator />
           {/* Starts where the LPT is: from Ethereum if there's some there,
             which it names, since that's what it would bridge. */}
@@ -321,7 +370,13 @@ export function ConnectedPill() {
             </button>
           );
         }
-        return <Connected address={account.address} onSwitch={switchWallet} />;
+        return (
+          <Connected
+            address={account.address}
+            chainId={chain?.id}
+            onSwitch={switchWallet}
+          />
+        );
       }}
     </ConnectButton.Custom>
   );
